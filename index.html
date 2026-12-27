@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
   <title>Nove! — Gioco strategico</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
@@ -116,11 +119,14 @@
       <section id="phaseGame" class="phase hidden">
         <div class="hud">
           <div id="scoreCard1" class="score-card p1">
-            <div class="score-label">
-              <span class="dot p1"></span>
-              <span id="labelP1">Giocatore 1</span>
+            <div class="score-top">
+              <div class="score-label">
+                <span class="dot p1"></span>
+                <span id="labelP1">Giocatore 1</span>
+              </div>
+              <div class="score-value"><span id="points1">0</span><small>/9</small></div>
             </div>
-            <div class="score-value"><span id="points1">0</span><small>/9</small></div>
+            <div class="score-bar"><div id="barP1" class="score-bar-fill p1"></div></div>
           </div>
 
           <div class="turn-center">
@@ -130,11 +136,14 @@
           </div>
 
           <div id="scoreCard2" class="score-card p2">
-            <div class="score-label">
-              <span class="dot p2"></span>
-              <span id="labelP2">Giocatore 2</span>
+            <div class="score-top">
+              <div class="score-label">
+                <span class="dot p2"></span>
+                <span id="labelP2">Giocatore 2</span>
+              </div>
+              <div class="score-value"><span id="points2">0</span><small>/9</small></div>
             </div>
-            <div class="score-value"><span id="points2">0</span><small>/9</small></div>
+            <div class="score-bar"><div id="barP2" class="score-bar-fill p2"></div></div>
           </div>
         </div>
 

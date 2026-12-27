@@ -68,6 +68,8 @@
     labelP2: document.getElementById('labelP2'),
     points1: document.getElementById('points1'),
     points2: document.getElementById('points2'),
+    barP1: document.getElementById('barP1'),
+    barP2: document.getElementById('barP2'),
     turnIndicator: document.getElementById('turnIndicator'),
     refreshIndicator: document.getElementById('refreshIndicator'),
     stallIndicator: document.getElementById('stallIndicator'),
@@ -534,6 +536,7 @@
         if (locked) cell.classList.add('locked');
         cell.dataset.row = String(r);
         cell.dataset.col = String(c);
+        cell.dataset.val = String(val);
         cell.setAttribute('role', 'gridcell');
         cell.setAttribute('draggable', 'false');
         cell.textContent = String(val);
@@ -549,6 +552,8 @@
   function updateHud() {
     el.points1.textContent = String(state.points1);
     el.points2.textContent = String(state.points2);
+    if (el.barP1) el.barP1.style.width = `${Math.min(100, (state.points1 / WIN_POINTS) * 100)}%`;
+    if (el.barP2) el.barP2.style.width = `${Math.min(100, (state.points2 / WIN_POINTS) * 100)}%`;
 
     el.scoreCard1.classList.toggle('active', state.currentPlayer === 1);
     el.scoreCard2.classList.toggle('active', state.currentPlayer === 2);
@@ -803,11 +808,13 @@
     if (fromEl) {
       fromEl.classList.remove('flash-move', 'p1', 'p2');
       fromEl.textContent = String(newFrom);
+      fromEl.dataset.val = String(newFrom);
       fromEl.classList.toggle('is-zero', newFrom === 0);
     }
     if (toEl) {
       toEl.classList.remove('flash-move', 'nine', 'p1', 'p2');
       toEl.textContent = String(newTo);
+      toEl.dataset.val = String(newTo);
       toEl.classList.toggle('is-zero', newTo === 0);
     }
 
