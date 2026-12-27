@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Nove! — Gioco strategico</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="brand">
+        <span class="brand-badge">9</span>
+        <div>
+          <h1>Nove!</h1>
+          <p class="subtitle">Trascina un blocco su uno adiacente per fare 9</p>
+        </div>
+      </div>
+      <div id="connectionBadge" class="connection-badge hidden" aria-live="polite"></div>
+    </header>
+
+    <main class="card">
+      <!-- PHASE: INIT -->
+      <section id="phaseInit" class="phase">
+        <div class="mode-tabs" role="tablist" aria-label="Modalità di gioco">
+          <button id="tabLocal" class="mode-tab active" type="button" role="tab" aria-selected="true">
+            Partita Locale
+          </button>
+          <button id="tabRemote" class="mode-tab" type="button" role="tab" aria-selected="false">
+            Partita Remota (Coda)
+          </button>
+        </div>
+
+        <div class="config-panel">
+          <div class="config-grid">
+            <label class="field" for="inputDimX">
+              <span>Righe (2–10)</span>
+              <input type="number" id="inputDimX" min="2" max="10" value="3" inputmode="numeric" />
+            </label>
+            <label class="field" for="inputDimY">
+              <span>Colonne (2–10)</span>
+              <input type="number" id="inputDimY" min="2" max="10" value="4" inputmode="numeric" />
+            </label>
+          </div>
+          <p id="remoteHint" class="hint hidden">
+            Verrai accoppiato automaticamente con il prossimo giocatore in coda. La dimensione della griglia viene scelta da chi ospita la stanza.
+          </p>
+          <div class="rules-pill-row">
+            <span class="pill">Target: <strong>9</strong></span>
+            <span class="pill">Vittoria: <strong>9 punti</strong></span>
+            <span class="pill">Stallo: <strong>24 mosse senza 9</strong></span>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button id="btnStart" class="btn btn-primary" type="button">Inizia partita</button>
+        </div>
+
+        <details class="rules-box">
+          <summary>Come si gioca</summary>
+          <ul>
+            <li><strong>Trascina</strong> un blocco su un blocco ortogonalmente adiacente (su, giù, sinistra, destra).</li>
+            <li>Il blocco di <strong>partenza</strong> diventa la differenza assoluta: <code>|A − B|</code>.</li>
+            <li>Il blocco di <strong>arrivo</strong> diventa la somma delle cifre di <code>A + B</code> (es. <code>7 + 5 = 12 → 3</code>).</li>
+            <li>Se il blocco di arrivo raggiunge <strong>9</strong>, guadagni <strong>+1 punto</strong> e la cella si azzera a <code>0</code>.</li>
+            <li>Non è consentito trascinare <code>0</code> su <code>0</code>. Vince chi arriva per primo a <strong>9 punti</strong>.</li>
+            <li>In caso di stallo (griglia tutta a <code>0</code> o 24 mosse consecutive senza punti) o stop manuale, vince chi ha più punti (o <strong>Pareggio</strong>).</li>
+          </ul>
+        </details>
+      </section>
+
+      <!-- PHASE: QUEUE -->
+      <section id="phaseQueue" class="phase hidden">
+        <div class="queue-box">
+          <div class="spinner" aria-hidden="true"></div>
+          <h2 id="queueTitle">Ricerca avversario…</h2>
+          <p id="queueStatus" class="muted">Connessione alla coda online in corso…</p>
+          <button id="btnCancelQueue" class="btn btn-secondary" type="button">Annulla</button>
+        </div>
+      </section>
+
+      <!-- PHASE: GAME -->
+      <section id="phaseGame" class="phase hidden">
+        <div class="hud">
+          <div id="scoreCard1" class="score-card p1">
+            <div class="score-label">
+              <span class="dot p1"></span>
+              <span id="labelP1">Giocatore 1</span>
+            </div>
+            <div class="score-value"><span id="points1">0</span><small>/9</small></div>
+          </div>
+
+          <div class="turn-center">
+            <div id="turnIndicator" class="turn-pill">Turno: G1</div>
+            <div id="stallIndicator" class="stall-counter">Stallo: 0/24</div>
+          </div>
+
+          <div id="scoreCard2" class="score-card p2">
+            <div class="score-label">
+              <span class="dot p2"></span>
+              <span id="labelP2">Giocatore 2</span>
+            </div>
+            <div class="score-value"><span id="points2">0</span><small>/9</small></div>
+          </div>
+        </div>
+
+        <div id="boardWrapper" class="board-wrapper">
+          <svg id="dragOverlay" class="drag-overlay" aria-hidden="true">
+            <line id="dragLine" x1="0" y1="0" x2="0" y2="0" />
+            <circle id="dragHead" cx="0" cy="0" r="6" />
+          </svg>
+          <div id="gridContainer" class="grid-container" role="grid" aria-label="Griglia di gioco Nove"></div>
+        </div>
+
+        <div id="toastMessage" class="toast" aria-live="polite"></div>
+
+        <div class="game-footer">
+          <button id="btnStop" class="btn btn-danger-outline" type="button">Termina partita</button>
+        </div>
+      </section>
+
+      <!-- PHASE: END -->
+      <section id="phaseEnd" class="phase hidden">
+        <div class="end-box">
+          <div id="endBadge" class="end-badge">Fine partita</div>
+          <h2 id="endTitle">Pareggio!</h2>
+          <p id="endReason" class="muted"></p>
+
+          <div class="final-scores">
+            <div class="final-score p1">
+              <span id="finalLabel1">Giocatore 1</span>
+              <strong id="finalPoints1">0</strong>
+            </div>
+            <span class="vs-sep">–</span>
+            <div class="final-score p2">
+              <span id="finalLabel2">Giocatore 2</span>
+              <strong id="finalPoints2">0</strong>
+            </div>
+          </div>
+
+          <div class="actions end-actions">
+            <button id="btnRematch" class="btn btn-primary hidden" type="button">Rivincita</button>
+            <button id="btnReset" class="btn btn-secondary" type="button">Nuova partita</button>
+          </div>
+          <p id="rematchStatus" class="muted small hidden"></p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Floating tile shown while dragging -->
+  <div id="dragGhost" class="drag-ghost hidden" aria-hidden="true"></div>
+
+  <!-- MQTT.js for serverless remote matchmaking over public WSS brokers -->
+  <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
+  <script src="./network.js"></script>
+  <script src="./game.js"></script>
+</body>
+</html>
