@@ -43,6 +43,22 @@
             </label>
           </div>
 
+          <!-- Auto-refresh config -->
+          <div class="refresh-config">
+            <label class="field" for="selectRefreshMode">
+              <span>Refresh automatico griglia</span>
+              <select id="selectRefreshMode">
+                <option value="seconds" selected>Ogni N secondi</option>
+                <option value="moves">Ogni N mosse</option>
+                <option value="none">Nessun refresh</option>
+              </select>
+            </label>
+            <label id="refreshValueField" class="field" for="inputRefreshValue">
+              <span id="refreshValueLabel">Secondi (5–300)</span>
+              <input type="number" id="inputRefreshValue" min="5" max="300" value="30" inputmode="numeric" />
+            </label>
+          </div>
+
           <!-- Remote room name input -->
           <div id="remoteRoomCreateBox" class="hidden">
             <label class="field" for="inputRoomName">
@@ -109,6 +125,7 @@
 
           <div class="turn-center">
             <div id="turnIndicator" class="turn-pill">Turno: G1</div>
+            <div id="refreshIndicator" class="refresh-counter hidden">Refresh: 30s</div>
             <div id="stallIndicator" class="stall-counter">Stallo: 0/24</div>
           </div>
 

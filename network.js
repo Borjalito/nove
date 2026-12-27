@@ -172,6 +172,7 @@ class RemoteLobby {
           hostId: info.hostId,
           dimX: info.dimX,
           dimY: info.dimY,
+          refreshConfig: info.refreshConfig || { mode: 'seconds', value: 30 },
           seenAt: Date.now()
         });
         this._emitRooms();
@@ -221,7 +222,7 @@ class RemoteLobby {
     this._emit('onRoomsUpdated', list);
   }
 
-  createRoom({ name, dimX, dimY, gridFactory }) {
+  createRoom({ name, dimX, dimY, refreshConfig, gridFactory }) {
     if (!this.client || !this.client.connected) {
       this._emit('onError', 'Non connesso alla lobby online. Riprova tra un attimo.');
       return false;
@@ -236,6 +237,7 @@ class RemoteLobby {
       name: cleanName,
       dimX,
       dimY,
+      refreshConfig,
       gridFactory
     };
 
@@ -249,6 +251,7 @@ class RemoteLobby {
           hostId: this.clientId,
           dimX,
           dimY,
+          refreshConfig,
           ts: Date.now()
         }),
         { qos: 0, retain: true }
@@ -335,11 +338,12 @@ class RemoteLobby {
               name: room.name,
               dimX: room.dimX,
               dimY: room.dimY,
+              refreshConfig: room.refreshConfig,
               grid
             }),
             { qos: 1 }
           );
-          this._startRoom(room.roomId, room.name, 1, room.dimX, room.dimY, grid);
+          this._startRoom(room.roomId, room.name, 1, room.dimX, room.dimY, room.refreshConfig, grid);
         } else {
           this.client.publish(
             this._topicInbox(msg.sender),
@@ -358,7 +362,7 @@ class RemoteLobby {
         clearTimeout(this.joinTimeout);
         this.rooms.delete(msg.roomId);
         this._emitRooms();
-        this._startRoom(msg.roomId, msg.name, 2, msg.dimX, msg.dimY, msg.grid);
+        this._startRoom(msg.roomId, msg.name, 2, msg.dimX, msg.dimY, msg.refreshConfig, msg.grid);
         return;
       }
 
@@ -388,6 +392,8 @@ class RemoteLobby {
           toR: msg.toR,
           toC: msg.toC
         });
+      } else if (msg.type === 'REFRESH_GRID') {
+        this._emit('onRemoteRefreshGrid', { grid: msg.grid });
       } else if (msg.type === 'STOP') {
         this._emit('onRemoteStop');
       } else if (msg.type === 'LEAVE') {
@@ -407,7 +413,7 @@ class RemoteLobby {
     }
   }
 
-  _startRoom(roomId, roomName, myPlayer, dimX, dimY, grid) {
+  _startRoom(roomId, roomName, myPlayer, dimX, dimY, refreshConfig, grid) {
     this.state = 'in_game';
     this.roomId = roomId;
     this.myPlayer = myPlayer;
@@ -423,6 +429,7 @@ class RemoteLobby {
         myPlayer,
         dimX,
         dimY,
+        refreshConfig: refreshConfig || { mode: 'seconds', value: 30 },
         grid
       });
     });
@@ -465,6 +472,10 @@ class RemoteLobby {
       toC,
       seq: this.seqSent
     });
+  }
+
+  sendRefreshGrid(grid) {
+    this._publishRoom({ type: 'REFRESH_GRID', grid });
   }
 
   sendStop() {

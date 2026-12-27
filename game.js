@@ -6,6 +6,8 @@
   const MIN_DIM = 2;
   const MAX_DIM = 10;
   const STALEMATE_MOVE_LIMIT = 24;
+  const DEFAULT_REFRESH_SECONDS = 30;
+  const DEFAULT_REFRESH_MOVES = 20;
   const ANIM_MS = 240;
 
   // --- Game state ---
@@ -14,6 +16,12 @@
     phase: 'init', // 'init' | 'queue' | 'game' | 'end'
     dimX: 3,
     dimY: 4,
+    refreshMode: 'seconds', // 'seconds' | 'moves' | 'none'
+    refreshSeconds: DEFAULT_REFRESH_SECONDS,
+    refreshMoves: DEFAULT_REFRESH_MOVES,
+    activeRefresh: { mode: 'seconds', value: DEFAULT_REFRESH_SECONDS },
+    refreshRemaining: DEFAULT_REFRESH_SECONDS,
+    pendingRefresh: false,
     grid: [],
     currentPlayer: 1,
     myPlayer: null, // 1 or 2 in remote mode, null in local
@@ -27,6 +35,7 @@
 
   let drag = null;
   let toastTimer = null;
+  let refreshInterval = null;
 
   // --- DOM refs ---
   const el = {
@@ -39,6 +48,11 @@
     tabRemote: document.getElementById('tabRemote'),
     inputDimX: document.getElementById('inputDimX'),
     inputDimY: document.getElementById('inputDimY'),
+    refreshConfigBox: document.querySelector('.refresh-config'),
+    selectRefreshMode: document.getElementById('selectRefreshMode'),
+    refreshValueField: document.getElementById('refreshValueField'),
+    refreshValueLabel: document.getElementById('refreshValueLabel'),
+    inputRefreshValue: document.getElementById('inputRefreshValue'),
     remoteRoomCreateBox: document.getElementById('remoteRoomCreateBox'),
     inputRoomName: document.getElementById('inputRoomName'),
     remoteLobby: document.getElementById('remoteLobby'),
@@ -55,6 +69,7 @@
     points1: document.getElementById('points1'),
     points2: document.getElementById('points2'),
     turnIndicator: document.getElementById('turnIndicator'),
+    refreshIndicator: document.getElementById('refreshIndicator'),
     stallIndicator: document.getElementById('stallIndicator'),
     boardWrapper: document.getElementById('boardWrapper'),
     dragOverlay: document.getElementById('dragOverlay'),
@@ -96,16 +111,21 @@
       }
       alert(errText);
     },
-    onMatched({ roomName, myPlayer, dimX, dimY, grid }) {
+    onMatched({ roomName, myPlayer, dimX, dimY, refreshConfig, grid }) {
       state.myPlayer = myPlayer;
       state.dimX = dimX;
       state.dimY = dimY;
+      state.activeRefresh = normalizeRefreshConfig(refreshConfig);
       startGameWithGrid(grid);
       updateConnectionBadge(true, `${roomName || 'Online'} · G${myPlayer}`);
       showToast(
         myPlayer === 1 ? 'Avversario entrato! Inizi tu.' : 'Entrato nella stanza! Tocca a Giocatore 1.',
         'success'
       );
+    },
+    onRemoteRefreshGrid({ grid }) {
+      if (state.phase !== 'game' || !Array.isArray(grid)) return;
+      applyRefreshedGrid(grid);
     },
     onRemoteMove({ fromR, fromC, toR, toC }) {
       if (state.phase !== 'game') return;
@@ -147,10 +167,31 @@
   });
 
   // --- Helpers ---
-  function clampDim(raw, fallback) {
+  function clampInt(raw, min, max, fallback) {
     const n = parseInt(raw, 10);
     if (Number.isNaN(n)) return fallback;
-    return Math.max(MIN_DIM, Math.min(MAX_DIM, n));
+    return Math.max(min, Math.min(max, n));
+  }
+
+  function clampDim(raw, fallback) {
+    return clampInt(raw, MIN_DIM, MAX_DIM, fallback);
+  }
+
+  function normalizeRefreshConfig(cfg) {
+    if (!cfg || cfg.mode === 'none') {
+      return { mode: 'none', value: 0 };
+    }
+    if (cfg.mode === 'moves') {
+      return { mode: 'moves', value: clampInt(cfg.value, 2, 200, DEFAULT_REFRESH_MOVES) };
+    }
+    return { mode: 'seconds', value: clampInt(cfg.value, 5, 300, DEFAULT_REFRESH_SECONDS) };
+  }
+
+  function formatRefreshSummary(cfg) {
+    const c = normalizeRefreshConfig(cfg);
+    if (c.mode === 'none') return 'Nessun refresh';
+    if (c.mode === 'moves') return `Refresh: ${c.value} mosse`;
+    return `Refresh: ${c.value}s`;
   }
 
   function generateGrid(rows, cols) {
@@ -233,7 +274,7 @@
 
       const infoEl = document.createElement('span');
       infoEl.className = 'room-info';
-      infoEl.textContent = `Griglia ${room.dimX} × ${room.dimY} · In attesa di 1 giocatore`;
+      infoEl.textContent = `Griglia ${room.dimX} × ${room.dimY} · ${formatRefreshSummary(room.refreshConfig)}`;
 
       meta.appendChild(nameEl);
       meta.appendChild(infoEl);
@@ -274,6 +315,42 @@
     state.dimY = clampDim(el.inputDimY.value, 4);
     el.inputDimX.value = String(state.dimX);
     el.inputDimY.value = String(state.dimY);
+
+    state.refreshMode = el.selectRefreshMode.value;
+    if (state.refreshMode === 'seconds') {
+      state.refreshSeconds = clampInt(el.inputRefreshValue.value, 5, 300, DEFAULT_REFRESH_SECONDS);
+      el.inputRefreshValue.value = String(state.refreshSeconds);
+      state.activeRefresh = { mode: 'seconds', value: state.refreshSeconds };
+    } else if (state.refreshMode === 'moves') {
+      state.refreshMoves = clampInt(el.inputRefreshValue.value, 2, 200, DEFAULT_REFRESH_MOVES);
+      el.inputRefreshValue.value = String(state.refreshMoves);
+      state.activeRefresh = { mode: 'moves', value: state.refreshMoves };
+    } else {
+      state.activeRefresh = { mode: 'none', value: 0 };
+    }
+  }
+
+  function syncRefreshConfigUI() {
+    const mode = el.selectRefreshMode.value;
+    state.refreshMode = mode;
+    if (mode === 'none') {
+      el.refreshValueField.classList.add('hidden');
+      el.refreshConfigBox.classList.add('no-value');
+    } else if (mode === 'moves') {
+      el.refreshValueField.classList.remove('hidden');
+      el.refreshConfigBox.classList.remove('no-value');
+      el.refreshValueLabel.textContent = 'Mosse (2–200)';
+      el.inputRefreshValue.min = '2';
+      el.inputRefreshValue.max = '200';
+      el.inputRefreshValue.value = String(state.refreshMoves);
+    } else {
+      el.refreshValueField.classList.remove('hidden');
+      el.refreshConfigBox.classList.remove('no-value');
+      el.refreshValueLabel.textContent = 'Secondi (5–300)';
+      el.inputRefreshValue.min = '5';
+      el.inputRefreshValue.max = '300';
+      el.inputRefreshValue.value = String(state.refreshSeconds);
+    }
   }
 
   function handleStartClick() {
@@ -287,17 +364,107 @@
         name: el.inputRoomName.value,
         dimX: state.dimX,
         dimY: state.dimY,
+        refreshConfig: state.activeRefresh,
         gridFactory: generateGrid
       });
       if (roomName) {
         showPhase('queue');
         el.queueTitle.textContent = `Stanza "${roomName}" aperta`;
-        el.queueStatus.textContent = `Griglia ${state.dimX} × ${state.dimY} · In attesa che un altro giocatore entri…`;
+        el.queueStatus.textContent = `Griglia ${state.dimX} × ${state.dimY} · ${formatRefreshSummary(state.activeRefresh)} · In attesa…`;
       }
     }
   }
 
+  function stopRefreshTimer() {
+    clearInterval(refreshInterval);
+    refreshInterval = null;
+    state.pendingRefresh = false;
+  }
+
+  function startRefreshMechanism() {
+    stopRefreshTimer();
+    const cfg = state.activeRefresh;
+    if (!cfg || cfg.mode === 'none') {
+      state.refreshRemaining = 0;
+      updateRefreshIndicator();
+      return;
+    }
+
+    state.refreshRemaining = cfg.value;
+    updateRefreshIndicator();
+
+    if (cfg.mode === 'seconds') {
+      refreshInterval = setInterval(() => {
+        if (state.phase !== 'game') {
+          stopRefreshTimer();
+          return;
+        }
+        if (state.refreshRemaining > 0) {
+          state.refreshRemaining -= 1;
+        }
+        updateRefreshIndicator();
+
+        if (state.refreshRemaining <= 0) {
+          // In remote mode, only Host (player 1) generates & broadcasts the new grid
+          if (state.mode === 'local' || state.myPlayer === 1) {
+            if (state.isAnimating) {
+              state.pendingRefresh = true;
+            } else {
+              triggerAutoRefresh();
+            }
+          }
+        }
+      }, 1000);
+    }
+  }
+
+  function updateRefreshIndicator() {
+    const cfg = state.activeRefresh;
+    if (!cfg || cfg.mode === 'none') {
+      el.refreshIndicator.classList.add('hidden');
+      return;
+    }
+    el.refreshIndicator.classList.remove('hidden');
+    if (cfg.mode === 'seconds') {
+      el.refreshIndicator.textContent = `Refresh: ${Math.max(0, state.refreshRemaining)}s`;
+      el.refreshIndicator.classList.toggle('soon', state.refreshRemaining <= 5);
+    } else {
+      el.refreshIndicator.textContent = `Refresh: ${Math.max(0, state.refreshRemaining)} mosse`;
+      el.refreshIndicator.classList.toggle('soon', state.refreshRemaining <= 3);
+    }
+  }
+
+  function triggerAutoRefresh() {
+    if (state.phase !== 'game') return;
+    state.pendingRefresh = false;
+    const newGrid = generateGrid(state.dimX, state.dimY);
+    if (state.mode === 'remote' && state.myPlayer === 1) {
+      lobby.sendRefreshGrid(newGrid);
+    }
+    applyRefreshedGrid(newGrid);
+  }
+
+  function applyRefreshedGrid(newGrid) {
+    cancelDrag();
+    state.grid = newGrid.map((row) => row.slice());
+    if (state.activeRefresh && state.activeRefresh.mode !== 'none') {
+      state.refreshRemaining = state.activeRefresh.value;
+    }
+    renderBoard();
+    el.gridContainer.querySelectorAll('.cell').forEach((cell) => {
+      cell.classList.add('refreshing');
+    });
+    setTimeout(() => {
+      el.gridContainer.querySelectorAll('.cell').forEach((cell) => {
+        cell.classList.remove('refreshing');
+      });
+    }, 340);
+    updateRefreshIndicator();
+    showToast('Griglia aggiornata con nuovi numeri!', 'success');
+  }
+
   function startGameWithGrid(grid) {
+    stopRefreshTimer();
     state.grid = grid.map((row) => row.slice());
     state.points1 = 0;
     state.points2 = 0;
@@ -319,9 +486,11 @@
     showPhase('game');
     renderBoard();
     updateHud();
+    startRefreshMechanism();
   }
 
   function resetToInit() {
+    stopRefreshTimer();
     cancelDrag();
     if (state.mode === 'remote') {
       lobby.leaveRoom();
@@ -666,10 +835,26 @@
     state.currentPlayer = player === 1 ? 2 : 1;
     state.isAnimating = false;
     updateHud();
+
+    // Handle move-based auto-refresh or deferred time-based refresh
+    if (state.activeRefresh && state.activeRefresh.mode === 'moves') {
+      state.refreshRemaining = Math.max(0, state.refreshRemaining - 1);
+      updateRefreshIndicator();
+      if (state.refreshRemaining <= 0) {
+        if (state.mode === 'local' || state.myPlayer === 1) {
+          triggerAutoRefresh();
+        }
+      }
+    } else if (state.pendingRefresh) {
+      if (state.mode === 'local' || state.myPlayer === 1) {
+        triggerAutoRefresh();
+      }
+    }
   }
 
   // --- End & Outcome ---
   function finishGame(reason) {
+    stopRefreshTimer();
     cancelDrag();
     showPhase('end');
 
@@ -748,6 +933,16 @@
   // --- Event wiring ---
   el.tabLocal.addEventListener('click', () => setMode('local'));
   el.tabRemote.addEventListener('click', () => setMode('remote'));
+  el.selectRefreshMode.addEventListener('change', syncRefreshConfigUI);
+  el.inputRefreshValue.addEventListener('change', () => {
+    if (state.refreshMode === 'seconds') {
+      state.refreshSeconds = clampInt(el.inputRefreshValue.value, 5, 300, DEFAULT_REFRESH_SECONDS);
+      el.inputRefreshValue.value = String(state.refreshSeconds);
+    } else if (state.refreshMode === 'moves') {
+      state.refreshMoves = clampInt(el.inputRefreshValue.value, 2, 200, DEFAULT_REFRESH_MOVES);
+      el.inputRefreshValue.value = String(state.refreshMoves);
+    }
+  });
   el.btnStart.addEventListener('click', handleStartClick);
 
   el.btnCancelQueue.addEventListener('click', () => {
@@ -778,6 +973,7 @@
   });
 
   // Initial state
+  syncRefreshConfigUI();
   setMode('local');
   showPhase('init');
 })();
