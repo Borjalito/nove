@@ -39,7 +39,11 @@
     tabRemote: document.getElementById('tabRemote'),
     inputDimX: document.getElementById('inputDimX'),
     inputDimY: document.getElementById('inputDimY'),
-    remoteHint: document.getElementById('remoteHint'),
+    remoteRoomCreateBox: document.getElementById('remoteRoomCreateBox'),
+    inputRoomName: document.getElementById('inputRoomName'),
+    remoteLobby: document.getElementById('remoteLobby'),
+    lobbyStatus: document.getElementById('lobbyStatus'),
+    roomList: document.getElementById('roomList'),
     btnStart: document.getElementById('btnStart'),
     queueTitle: document.getElementById('queueTitle'),
     queueStatus: document.getElementById('queueStatus'),
@@ -72,30 +76,40 @@
     dragGhost: document.getElementById('dragGhost')
   };
 
-  // --- Remote matchmaker ---
-  const matchmaker = new window.RemoteMatchmaker({
-    onStatus(text) {
-      el.queueStatus.textContent = text;
+  // --- Remote lobby ---
+  const lobby = new window.RemoteLobby({
+    onLobbyStatus({ online, text }) {
+      el.lobbyStatus.textContent = text;
+      el.lobbyStatus.classList.toggle('online', Boolean(online));
+    },
+    onRoomsUpdated(rooms) {
+      renderRoomList(rooms);
+    },
+    onJoining(room) {
+      showPhase('queue');
+      el.queueTitle.textContent = `Accesso a "${room.name}"…`;
+      el.queueStatus.textContent = 'Connessione alla stanza in corso…';
     },
     onError(errText) {
-      showPhase('init');
-      updateConnectionBadge(false);
+      if (state.phase === 'queue') {
+        showPhase('init');
+      }
       alert(errText);
     },
-    onMatched({ myPlayer, dimX, dimY, grid }) {
+    onMatched({ roomName, myPlayer, dimX, dimY, grid }) {
       state.myPlayer = myPlayer;
       state.dimX = dimX;
       state.dimY = dimY;
       startGameWithGrid(grid);
-      updateConnectionBadge(true, `Online · Sei G${myPlayer}`);
+      updateConnectionBadge(true, `${roomName || 'Online'} · G${myPlayer}`);
       showToast(
-        myPlayer === 1 ? 'Avversario trovato! Inizi tu.' : 'Avversario trovato! Tocca a Giocatore 1.',
+        myPlayer === 1 ? 'Avversario entrato! Inizi tu.' : 'Entrato nella stanza! Tocca a Giocatore 1.',
         'success'
       );
     },
     onRemoteMove({ fromR, fromC, toR, toC }) {
       if (state.phase !== 'game') return;
-      executeMove(fromR, fromC, toR, toC, true);
+      executeMove(fromR, fromC, toR, toC);
     },
     onRemoteStop() {
       if (state.phase === 'game') {
@@ -117,7 +131,7 @@
       if (state.rematchRequestedByMe) {
         if (state.myPlayer === 1) {
           const newGrid = generateGrid(state.dimX, state.dimY);
-          matchmaker.sendRematchStart(state.dimX, state.dimY, newGrid);
+          lobby.sendRematchStart(state.dimX, state.dimY, newGrid);
           startGameWithGrid(newGrid);
         }
       } else {
@@ -140,7 +154,6 @@
   }
 
   function generateGrid(rows, cols) {
-    // Generate values in 1..8 (avoiding 0s at startup, as originally intended)
     const grid = [];
     for (let r = 0; r < rows; r++) {
       const row = [];
@@ -196,6 +209,49 @@
     }
   }
 
+  // --- Lobby room list ---
+  function renderRoomList(rooms) {
+    el.roomList.innerHTML = '';
+    if (!rooms || rooms.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'room-empty';
+      empty.textContent = 'Nessuna stanza attiva al momento. Creane una tu!';
+      el.roomList.appendChild(empty);
+      return;
+    }
+
+    for (const room of rooms) {
+      const item = document.createElement('div');
+      item.className = 'room-item';
+
+      const meta = document.createElement('div');
+      meta.className = 'room-meta';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'room-name';
+      nameEl.textContent = room.name;
+
+      const infoEl = document.createElement('span');
+      infoEl.className = 'room-info';
+      infoEl.textContent = `Griglia ${room.dimX} × ${room.dimY} · In attesa di 1 giocatore`;
+
+      meta.appendChild(nameEl);
+      meta.appendChild(infoEl);
+
+      const joinBtn = document.createElement('button');
+      joinBtn.type = 'button';
+      joinBtn.className = 'btn btn-join';
+      joinBtn.textContent = 'Entra';
+      joinBtn.addEventListener('click', () => {
+        lobby.joinRoom(room.roomId);
+      });
+
+      item.appendChild(meta);
+      item.appendChild(joinBtn);
+      el.roomList.appendChild(item);
+    }
+  }
+
   // --- Mode & Init ---
   function setMode(mode) {
     state.mode = mode;
@@ -204,8 +260,13 @@
     el.tabLocal.setAttribute('aria-selected', String(!isRemote));
     el.tabRemote.classList.toggle('active', isRemote);
     el.tabRemote.setAttribute('aria-selected', String(isRemote));
-    el.remoteHint.classList.toggle('hidden', !isRemote);
-    el.btnStart.textContent = isRemote ? 'Entra in coda online' : 'Inizia partita locale';
+    el.remoteRoomCreateBox.classList.toggle('hidden', !isRemote);
+    el.remoteLobby.classList.toggle('hidden', !isRemote);
+    el.btnStart.textContent = isRemote ? 'Crea stanza' : 'Inizia partita locale';
+
+    if (isRemote) {
+      lobby.connectLobby();
+    }
   }
 
   function readAndNormalizeDims() {
@@ -222,19 +283,21 @@
       updateConnectionBadge(false);
       startGameWithGrid(generateGrid(state.dimX, state.dimY));
     } else {
-      showPhase('queue');
-      el.queueTitle.textContent = 'Ricerca avversario…';
-      el.queueStatus.textContent = 'Connessione alla coda online…';
-      matchmaker.startQueue(() => ({
+      const roomName = lobby.createRoom({
+        name: el.inputRoomName.value,
         dimX: state.dimX,
         dimY: state.dimY,
-        grid: generateGrid(state.dimX, state.dimY)
-      }));
+        gridFactory: generateGrid
+      });
+      if (roomName) {
+        showPhase('queue');
+        el.queueTitle.textContent = `Stanza "${roomName}" aperta`;
+        el.queueStatus.textContent = `Griglia ${state.dimX} × ${state.dimY} · In attesa che un altro giocatore entri…`;
+      }
     }
   }
 
   function startGameWithGrid(grid) {
-    // Deep copy grid & reset all match state cleanly
     state.grid = grid.map((row) => row.slice());
     state.points1 = 0;
     state.points2 = 0;
@@ -261,7 +324,7 @@
   function resetToInit() {
     cancelDrag();
     if (state.mode === 'remote') {
-      matchmaker.leaveRoom();
+      lobby.leaveRoom();
       updateConnectionBadge(false);
     }
     state.grid = [];
@@ -303,6 +366,7 @@
         cell.dataset.row = String(r);
         cell.dataset.col = String(c);
         cell.setAttribute('role', 'gridcell');
+        cell.setAttribute('draggable', 'false');
         cell.textContent = String(val);
         el.gridContainer.appendChild(cell);
       }
@@ -338,6 +402,27 @@
   }
 
   // --- Drag & Drop (Pointer Events) ---
+  function findCellAtPoint(clientX, clientY) {
+    const target = document.elementFromPoint(clientX, clientY);
+    const direct = target ? target.closest('.cell') : null;
+    if (direct) return direct;
+
+    // If pointer is in the small gap between cells, check closest cell within 10px
+    const cells = el.gridContainer.querySelectorAll('.cell');
+    for (const cell of cells) {
+      const rect = cell.getBoundingClientRect();
+      if (
+        clientX >= rect.left - 5 &&
+        clientX <= rect.right + 5 &&
+        clientY >= rect.top - 5 &&
+        clientY <= rect.bottom + 5
+      ) {
+        return cell;
+      }
+    }
+    return null;
+  }
+
   function onBoardPointerDown(e) {
     if (state.phase !== 'game' || state.isAnimating || !isMyTurn()) return;
     if (e.button !== undefined && e.button !== 0) return;
@@ -362,9 +447,9 @@
       pClass
     };
 
+    document.body.classList.add('is-dragging');
     cell.classList.add('dragging-source', pClass);
 
-    // Highlight valid orthogonal neighbors
     const dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
     for (const [dr, dc] of dirs) {
       const nr = r + dr;
@@ -377,12 +462,13 @@
       }
     }
 
-    // Show floating ghost tile
     el.dragGhost.textContent = String(val);
     el.dragGhost.className = `drag-ghost ${pClass}`;
     updateDragVisuals(e.clientX, e.clientY);
 
-    el.dragOverlay.className = `drag-overlay visible ${pClass}`;
+    // IMPORTANT: SVG elements must use classList / setAttribute (never .className =)
+    el.dragOverlay.classList.remove('p1', 'p2');
+    el.dragOverlay.classList.add('visible', pClass);
 
     window.addEventListener('pointermove', onWindowPointerMove, { passive: false });
     window.addEventListener('pointerup', onWindowPointerUp);
@@ -418,17 +504,11 @@
     }
   }
 
-  function onWindowPointerMove(e) {
-    if (!drag || e.pointerId !== drag.pointerId) return;
-    e.preventDefault();
-    updateDragVisuals(e.clientX, e.clientY);
-
-    const target = document.elementFromPoint(e.clientX, e.clientY);
-    const cell = target ? target.closest('.cell') : null;
-
+  function updateHoverAt(clientX, clientY) {
+    const cell = findCellAtPoint(clientX, clientY);
     clearHoverHighlight();
 
-    if (!cell) return;
+    if (!cell || !drag) return;
     const r = parseInt(cell.dataset.row, 10);
     const c = parseInt(cell.dataset.col, 10);
     if (r === drag.fromR && c === drag.fromC) return;
@@ -447,9 +527,17 @@
     }
   }
 
+  function onWindowPointerMove(e) {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    e.preventDefault();
+    updateDragVisuals(e.clientX, e.clientY);
+    updateHoverAt(e.clientX, e.clientY);
+  }
+
   function onWindowPointerUp(e) {
     if (!drag || e.pointerId !== drag.pointerId) return;
 
+    updateHoverAt(e.clientX, e.clientY);
     const { fromR, fromC, hoverR, hoverC, hoverEl } = drag;
     cancelDrag();
 
@@ -468,9 +556,9 @@
     }
 
     if (state.mode === 'remote') {
-      matchmaker.sendMove(fromR, fromC, hoverR, hoverC);
+      lobby.sendMove(fromR, fromC, hoverR, hoverC);
     }
-    executeMove(fromR, fromC, hoverR, hoverC, false);
+    executeMove(fromR, fromC, hoverR, hoverC);
   }
 
   function onWindowPointerCancel(e) {
@@ -481,11 +569,12 @@
   function cancelDrag() {
     if (!drag) return;
     clearHoverHighlight();
+    document.body.classList.remove('is-dragging');
     el.gridContainer.querySelectorAll('.cell').forEach((c) => {
       c.classList.remove('dragging-source', 'valid-target', 'drop-hover', 'drop-forbidden', 'p1', 'p2');
     });
     el.dragGhost.classList.add('hidden');
-    el.dragOverlay.className = 'drag-overlay';
+    el.dragOverlay.classList.remove('visible', 'p1', 'p2');
     window.removeEventListener('pointermove', onWindowPointerMove);
     window.removeEventListener('pointerup', onWindowPointerUp);
     window.removeEventListener('pointercancel', onWindowPointerCancel);
@@ -534,7 +623,6 @@
 
     await new Promise((resolve) => setTimeout(resolve, ANIM_MS));
 
-    // Apply immutable update to grid
     state.grid = state.grid.map((row, r) =>
       row.map((val, c) => {
         if (r === fromR && c === fromC) return newFrom;
@@ -554,7 +642,6 @@
       toEl.classList.toggle('is-zero', newTo === 0);
     }
 
-    // Check end conditions
     if (state.points1 >= WIN_POINTS || state.points2 >= WIN_POINTS) {
       state.isAnimating = false;
       updateHud();
@@ -576,7 +663,6 @@
       return;
     }
 
-    // Next turn
     state.currentPlayer = player === 1 ? 2 : 1;
     state.isAnimating = false;
     updateHud();
@@ -623,7 +709,6 @@
       el.endTitle.textContent = `Vince ${p2Name}!`;
     }
 
-    // Rematch button
     el.rematchStatus.classList.add('hidden');
     el.rematchStatus.textContent = '';
     if (state.mode === 'local' || (state.mode === 'remote' && reason !== 'disconnect')) {
@@ -643,12 +728,12 @@
 
     state.rematchRequestedByMe = true;
     el.btnRematch.disabled = true;
-    matchmaker.sendRematchRequest();
+    lobby.sendRematchRequest();
 
     if (state.rematchRequestedByPeer) {
       if (state.myPlayer === 1) {
         const newGrid = generateGrid(state.dimX, state.dimY);
-        matchmaker.sendRematchStart(state.dimX, state.dimY, newGrid);
+        lobby.sendRematchStart(state.dimX, state.dimY, newGrid);
         startGameWithGrid(newGrid);
       } else {
         el.rematchStatus.textContent = 'Avvio rivincita in corso…';
@@ -666,15 +751,14 @@
   el.btnStart.addEventListener('click', handleStartClick);
 
   el.btnCancelQueue.addEventListener('click', () => {
-    matchmaker.disconnect();
-    updateConnectionBadge(false);
+    lobby.cancelHostedRoom();
     showPhase('init');
   });
 
   el.btnStop.addEventListener('click', () => {
     if (state.phase !== 'game') return;
     if (state.mode === 'remote') {
-      matchmaker.sendStop();
+      lobby.sendStop();
     }
     finishGame('manual');
   });
@@ -683,6 +767,7 @@
   el.btnReset.addEventListener('click', resetToInit);
 
   el.gridContainer.addEventListener('pointerdown', onBoardPointerDown);
+  el.gridContainer.addEventListener('dragstart', (e) => e.preventDefault());
 
   window.addEventListener('resize', () => {
     if (state.phase === 'game') {

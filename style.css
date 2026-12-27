@@ -28,6 +28,12 @@ html, body {
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
 
+body.is-dragging {
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: grabbing;
+}
+
 .app-shell {
   max-width: 640px;
   margin: 0 auto;
@@ -250,6 +256,96 @@ html, body {
 }
 
 /* Rules details */
+.lobby-section {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.lobby-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.lobby-header h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.lobby-status {
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.lobby-status.online {
+  color: #86efac;
+}
+
+.room-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.room-empty {
+  margin: 0;
+  padding: 14px;
+  text-align: center;
+  font-size: 0.84rem;
+  color: var(--muted);
+  background: var(--bg);
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+}
+
+.room-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.room-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.room-name {
+  font-weight: 700;
+  font-size: 0.92rem;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.room-info {
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.btn-join {
+  padding: 8px 14px;
+  font-size: 0.84rem;
+  background: var(--surface-2);
+  color: var(--p1);
+  border: 1px solid rgba(250, 204, 21, 0.45);
+  flex-shrink: 0;
+}
+
+.btn-join:hover {
+  background: var(--p1-soft);
+}
+
 .rules-box {
   margin-top: 18px;
   border-top: 1px solid var(--border);
@@ -411,6 +507,7 @@ html, body {
   display: flex;
   justify-content: center;
   padding: 6px 0;
+  -webkit-user-select: none;
   user-select: none;
   touch-action: none;
 }
@@ -468,6 +565,7 @@ html, body {
   display: grid;
   place-items: center;
   cursor: grab;
+  -webkit-user-select: none;
   user-select: none;
   touch-action: none;
   position: relative;

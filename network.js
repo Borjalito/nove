@@ -1,37 +1,44 @@
 'use strict';
 
 /**
- * Serverless remote matchmaking queue & room sync over public MQTT-over-WSS brokers.
- * Zero backend required — works directly from GitHub Pages.
+ * Serverless remote room lobby & game sync over public MQTT-over-WSS brokers.
+ * Supports creating named rooms, listing currently open rooms, and joining a room.
  */
-class RemoteMatchmaker {
+class RemoteLobby {
   constructor(handlers) {
     this.handlers = handlers || {};
     this.brokers = [
       'wss://broker.emqx.io:8084/mqtt',
       'wss://broker.hivemq.com:8884/mqtt'
     ];
-    this.namespace = 'nove9billi/v1';
+    this.namespace = 'nove9billi/v2';
+    this.roomTtlMs = 15000;
+
     this.client = null;
     this.clientId = this._makeId('p');
-    this.state = 'idle'; // idle | connecting | searching | offering | in_game
-    this.roomId = null;
-    this.myPlayer = null; // 1 (host) or 2 (guest)
-    this.pendingOffer = null;
-    this.seekInterval = null;
-    this.pingInterval = null;
-    this.watchdogInterval = null;
-    this.offerTimeout = null;
-    this.lastPeerSeen = 0;
-    this.lastSeekSent = 0;
-    this.lastSeqReceived = -1;
-    this.seqSent = 0;
-    this.gridFactory = null;
+    this.state = 'idle'; // idle | connecting | lobby | hosting | joining | in_game
     this.brokerIndex = 0;
 
+    this.rooms = new Map(); // roomId -> { roomId, name, hostId, dimX, dimY, ts }
+    this.hostedRoom = null; // { roomId, name, dimX, dimY, gridFactory }
+    this.roomId = null;
+    this.myPlayer = null; // 1 (host) or 2 (guest)
+
+    this.hostAnnounceInterval = null;
+    this.pruneInterval = null;
+    this.joinTimeout = null;
+    this.pingInterval = null;
+    this.watchdogInterval = null;
+
+    this.lastPeerSeen = 0;
+    this.lastSeqReceived = -1;
+    this.seqSent = 0;
+
     window.addEventListener('beforeunload', () => {
-      if (this.state === 'in_game' && this.roomId) {
-        this._publishRoom({ type: 'LEAVE' });
+      if (this.state === 'hosting' && this.hostedRoom) {
+        this._clearHostedRoomListing();
+      } else if (this.state === 'in_game' && this.roomId) {
+        this._publishRoom({ type: 'LEAVE' }, 0);
       }
     });
   }
@@ -43,8 +50,12 @@ class RemoteMatchmaker {
     return `${prefix}_${Math.random().toString(36).slice(2, 12)}`;
   }
 
-  _topicQueue() {
-    return `${this.namespace}/queue`;
+  _topicRoomsWildcard() {
+    return `${this.namespace}/rooms/+`;
+  }
+
+  _topicRoomListing(roomId) {
+    return `${this.namespace}/rooms/${roomId}`;
   }
 
   _topicInbox(id) {
@@ -61,22 +72,30 @@ class RemoteMatchmaker {
     }
   }
 
-  startQueue(gridFactory) {
-    this.disconnect();
-    this.gridFactory = gridFactory;
+  connectLobby() {
+    if (this.client && this.client.connected) {
+      if (this.state === 'idle') {
+        this._enterLobby();
+      }
+      return;
+    }
+    if (this.state === 'connecting') return;
     this.brokerIndex = 0;
     this._connectNextBroker();
   }
 
   _connectNextBroker() {
     if (typeof window.mqtt === 'undefined') {
-      this._emit('onError', 'Libreria di rete non caricata. Controlla la connessione internet.');
+      this._emit('onLobbyStatus', { online: false, text: 'Libreria di rete non disponibile' });
       return;
     }
 
     const url = this.brokers[this.brokerIndex];
     this.state = 'connecting';
-    this._emit('onStatus', `Connessione al relay (${this.brokerIndex + 1}/${this.brokers.length})…`);
+    this._emit('onLobbyStatus', {
+      online: false,
+      text: `Connessione (${this.brokerIndex + 1}/${this.brokers.length})…`
+    });
 
     let settled = false;
     const connectTimer = setTimeout(() => {
@@ -88,7 +107,7 @@ class RemoteMatchmaker {
           this._connectNextBroker();
         } else {
           this.state = 'idle';
-          this._emit('onError', 'Impossibile raggiungere il server di matchmaking. Riprova tra poco.');
+          this._emit('onLobbyStatus', { online: false, text: 'Server non raggiungibile' });
         }
       }
     }, 6000);
@@ -105,7 +124,7 @@ class RemoteMatchmaker {
       if (settled) return;
       settled = true;
       clearTimeout(connectTimer);
-      this._enterQueue();
+      this._enterLobby();
     });
 
     client.on('error', () => {
@@ -118,15 +137,51 @@ class RemoteMatchmaker {
           this._connectNextBroker();
         } else {
           this.state = 'idle';
-          this._emit('onError', 'Errore di connessione al matchmaking online.');
+          this._emit('onLobbyStatus', { online: false, text: 'Errore di connessione' });
         }
       }
     });
 
     client.on('message', (topic, rawPayload) => {
+      const str = rawPayload ? rawPayload.toString() : '';
+      // Empty retained message means room was closed/removed
+      if (topic.startsWith(`${this.namespace}/rooms/`)) {
+        const roomId = topic.slice(`${this.namespace}/rooms/`.length);
+        if (!str) {
+          if (this.rooms.delete(roomId)) {
+            this._emitRooms();
+          }
+          return;
+        }
+        let info;
+        try {
+          info = JSON.parse(str);
+        } catch {
+          return;
+        }
+        if (!info || !info.roomId || !info.hostId) return;
+        if (Date.now() - (info.ts || 0) > this.roomTtlMs) {
+          this.rooms.delete(roomId);
+          this._emitRooms();
+          return;
+        }
+        if (info.hostId === this.clientId) return;
+        this.rooms.set(roomId, {
+          roomId: info.roomId,
+          name: info.name || 'Stanza',
+          hostId: info.hostId,
+          dimX: info.dimX,
+          dimY: info.dimY,
+          seenAt: Date.now()
+        });
+        this._emitRooms();
+        return;
+      }
+
+      if (!str) return;
       let msg;
       try {
-        msg = JSON.parse(rawPayload.toString());
+        msg = JSON.parse(str);
       } catch {
         return;
       }
@@ -135,69 +190,190 @@ class RemoteMatchmaker {
     });
   }
 
-  _enterQueue() {
-    this.state = 'searching';
-    this.roomId = null;
-    this.myPlayer = null;
-    this.pendingOffer = null;
-    this.lastSeqReceived = -1;
-    this.seqSent = 0;
-
-    this.client.subscribe([this._topicQueue(), this._topicInbox(this.clientId)], { qos: 0 }, (err) => {
+  _enterLobby() {
+    this.state = 'lobby';
+    this.rooms.clear();
+    this.client.subscribe([this._topicRoomsWildcard(), this._topicInbox(this.clientId)], { qos: 0 }, (err) => {
       if (err) {
-        this._emit('onError', 'Errore durante l\'iscrizione alla coda.');
-        this.disconnect();
+        this._emit('onLobbyStatus', { online: false, text: 'Errore lobby' });
         return;
       }
-      this._emit('onStatus', 'In coda: in attesa di un altro giocatore…');
-      this._publishSeek();
-      this.seekInterval = setInterval(() => {
-        if (this.state === 'searching') {
-          this._publishSeek();
+      this._emit('onLobbyStatus', { online: true, text: 'Connesso · Live' });
+      this._emitRooms();
+
+      clearInterval(this.pruneInterval);
+      this.pruneInterval = setInterval(() => {
+        const now = Date.now();
+        let changed = false;
+        for (const [id, r] of this.rooms.entries()) {
+          if (now - r.seenAt > this.roomTtlMs) {
+            this.rooms.delete(id);
+            changed = true;
+          }
         }
-      }, 2000);
+        if (changed) this._emitRooms();
+      }, 3000);
     });
   }
 
-  _publishSeek(force = false) {
-    if (!this.client || !this.client.connected) return;
-    const now = Date.now();
-    if (!force && now - this.lastSeekSent < 500) return;
-    this.lastSeekSent = now;
+  _emitRooms() {
+    const list = Array.from(this.rooms.values()).sort((a, b) => b.seenAt - a.seenAt);
+    this._emit('onRoomsUpdated', list);
+  }
+
+  createRoom({ name, dimX, dimY, gridFactory }) {
+    if (!this.client || !this.client.connected) {
+      this._emit('onError', 'Non connesso alla lobby online. Riprova tra un attimo.');
+      return false;
+    }
+
+    const roomId = this._makeId('r');
+    const cleanName = (name || '').trim() || `Stanza #${Math.floor(1000 + Math.random() * 9000)}`;
+
+    this.state = 'hosting';
+    this.hostedRoom = {
+      roomId,
+      name: cleanName,
+      dimX,
+      dimY,
+      gridFactory
+    };
+
+    const announce = () => {
+      if (this.state !== 'hosting' || !this.client || !this.client.connected || !this.hostedRoom) return;
+      this.client.publish(
+        this._topicRoomListing(roomId),
+        JSON.stringify({
+          roomId,
+          name: cleanName,
+          hostId: this.clientId,
+          dimX,
+          dimY,
+          ts: Date.now()
+        }),
+        { qos: 0, retain: true }
+      );
+    };
+
+    announce();
+    clearInterval(this.hostAnnounceInterval);
+    this.hostAnnounceInterval = setInterval(announce, 4000);
+
+    return cleanName;
+  }
+
+  cancelHostedRoom() {
+    clearInterval(this.hostAnnounceInterval);
+    this.hostAnnounceInterval = null;
+    this._clearHostedRoomListing();
+    this.hostedRoom = null;
+    if (this.client && this.client.connected) {
+      this.state = 'lobby';
+    } else {
+      this.state = 'idle';
+    }
+  }
+
+  _clearHostedRoomListing() {
+    if (!this.hostedRoom || !this.client || !this.client.connected) return;
+    this.client.publish(this._topicRoomListing(this.hostedRoom.roomId), '', { qos: 0, retain: true });
+  }
+
+  joinRoom(roomId) {
+    const room = this.rooms.get(roomId);
+    if (!room) {
+      this._emit('onError', 'Questa stanza non è più disponibile.');
+      return;
+    }
+    if (!this.client || !this.client.connected) {
+      this._emit('onError', 'Non connesso alla lobby online.');
+      return;
+    }
+
+    this.state = 'joining';
+    this._emit('onJoining', room);
+
     this.client.publish(
-      this._topicQueue(),
-      JSON.stringify({ type: 'SEEK', sender: this.clientId, ts: now }),
-      { qos: 0 }
+      this._topicInbox(room.hostId),
+      JSON.stringify({
+        type: 'JOIN',
+        sender: this.clientId,
+        roomId: room.roomId
+      }),
+      { qos: 1 }
     );
+
+    clearTimeout(this.joinTimeout);
+    this.joinTimeout = setTimeout(() => {
+      if (this.state === 'joining') {
+        this.state = 'lobby';
+        this.rooms.delete(roomId);
+        this._emitRooms();
+        this._emit('onError', 'La stanza non ha risposto (potrebbe essere già chiusa).');
+      }
+    }, 5000);
   }
 
   _handleMessage(topic, msg) {
-    // 1. Queue discovery
-    if (topic === this._topicQueue() && msg.type === 'SEEK' && this.state === 'searching') {
-      // Deterministic tie-breaker: smaller clientId becomes Host (Player 1)
-      if (this.clientId < msg.sender) {
-        this._sendOffer(msg.sender);
-      } else {
-        // Reply immediately so the peer with smaller clientId doesn't wait for the next 2s tick
-        this._publishSeek();
-      }
-      return;
-    }
-
-    // 2. Direct inbox handshake
+    // Direct inbox handshake
     if (topic === this._topicInbox(this.clientId)) {
-      if (msg.type === 'OFFER' && this.state === 'searching') {
-        this._acceptOffer(msg);
-      } else if (msg.type === 'ACCEPT' && this.state === 'offering' && this.pendingOffer && msg.roomId === this.pendingOffer.roomId) {
-        clearTimeout(this.offerTimeout);
-        const offer = this.pendingOffer;
-        this.pendingOffer = null;
-        this._startRoom(offer.roomId, 1, offer.dimX, offer.dimY, offer.grid);
+      if (msg.type === 'JOIN') {
+        if (this.state === 'hosting' && this.hostedRoom && msg.roomId === this.hostedRoom.roomId) {
+          const room = this.hostedRoom;
+          clearInterval(this.hostAnnounceInterval);
+          this.hostAnnounceInterval = null;
+          this._clearHostedRoomListing();
+          this.hostedRoom = null;
+
+          const grid = room.gridFactory(room.dimX, room.dimY);
+          this.client.publish(
+            this._topicInbox(msg.sender),
+            JSON.stringify({
+              type: 'START',
+              sender: this.clientId,
+              roomId: room.roomId,
+              name: room.name,
+              dimX: room.dimX,
+              dimY: room.dimY,
+              grid
+            }),
+            { qos: 1 }
+          );
+          this._startRoom(room.roomId, room.name, 1, room.dimX, room.dimY, grid);
+        } else {
+          this.client.publish(
+            this._topicInbox(msg.sender),
+            JSON.stringify({
+              type: 'FULL',
+              sender: this.clientId,
+              roomId: msg.roomId
+            }),
+            { qos: 1 }
+          );
+        }
+        return;
+      }
+
+      if (msg.type === 'START' && this.state === 'joining') {
+        clearTimeout(this.joinTimeout);
+        this.rooms.delete(msg.roomId);
+        this._emitRooms();
+        this._startRoom(msg.roomId, msg.name, 2, msg.dimX, msg.dimY, msg.grid);
+        return;
+      }
+
+      if (msg.type === 'FULL' && this.state === 'joining') {
+        clearTimeout(this.joinTimeout);
+        this.state = 'lobby';
+        this.rooms.delete(msg.roomId);
+        this._emitRooms();
+        this._emit('onError', 'Stanza già occupata o chiusa.');
+        return;
       }
       return;
     }
 
-    // 3. Active room messages
+    // Active room messages
     if (this.state === 'in_game' && this.roomId && topic === this._topicRoom(this.roomId)) {
       this.lastPeerSeen = Date.now();
 
@@ -215,8 +391,8 @@ class RemoteMatchmaker {
       } else if (msg.type === 'STOP') {
         this._emit('onRemoteStop');
       } else if (msg.type === 'LEAVE') {
+        this._leaveRoomInternal();
         this._emit('onPeerDisconnected');
-        this.disconnect();
       } else if (msg.type === 'REMATCH_REQ') {
         this._emit('onRematchRequested');
       } else if (msg.type === 'REMATCH_START') {
@@ -231,59 +407,7 @@ class RemoteMatchmaker {
     }
   }
 
-  _sendOffer(guestId) {
-    this.state = 'offering';
-    const roomId = this._makeId('r');
-    const initial = this.gridFactory();
-    this.pendingOffer = {
-      roomId,
-      guestId,
-      dimX: initial.dimX,
-      dimY: initial.dimY,
-      grid: initial.grid
-    };
-
-    this._emit('onStatus', 'Avversario trovato! Creazione partita…');
-
-    this.client.publish(
-      this._topicInbox(guestId),
-      JSON.stringify({
-        type: 'OFFER',
-        sender: this.clientId,
-        roomId,
-        dimX: initial.dimX,
-        dimY: initial.dimY,
-        grid: initial.grid
-      }),
-      { qos: 1 }
-    );
-
-    // If guest doesn't accept in 4s (e.g. already paired), return to queue
-    this.offerTimeout = setTimeout(() => {
-      if (this.state === 'offering') {
-        this.pendingOffer = null;
-        this.state = 'searching';
-        this._emit('onStatus', 'In coda: in attesa di un altro giocatore…');
-      }
-    }, 4000);
-  }
-
-  _acceptOffer(offer) {
-    this.client.publish(
-      this._topicInbox(offer.sender),
-      JSON.stringify({
-        type: 'ACCEPT',
-        sender: this.clientId,
-        roomId: offer.roomId
-      }),
-      { qos: 1 }
-    );
-    this._startRoom(offer.roomId, 2, offer.dimX, offer.dimY, offer.grid);
-  }
-
-  _startRoom(roomId, myPlayer, dimX, dimY, grid) {
-    clearInterval(this.seekInterval);
-    this.seekInterval = null;
+  _startRoom(roomId, roomName, myPlayer, dimX, dimY, grid) {
     this.state = 'in_game';
     this.roomId = roomId;
     this.myPlayer = myPlayer;
@@ -291,11 +415,11 @@ class RemoteMatchmaker {
     this.lastSeqReceived = -1;
     this.seqSent = 0;
 
-    this.client.unsubscribe(this._topicQueue());
     this.client.subscribe(this._topicRoom(roomId), { qos: 1 }, () => {
       this._startHeartbeat();
       this._emit('onMatched', {
         roomId,
+        roomName,
         myPlayer,
         dimX,
         dimY,
@@ -316,8 +440,8 @@ class RemoteMatchmaker {
 
     this.watchdogInterval = setInterval(() => {
       if (this.state === 'in_game' && Date.now() - this.lastPeerSeen > 16000) {
+        this._leaveRoomInternal();
         this._emit('onPeerDisconnected');
-        this.disconnect();
       }
     }, 3000);
   }
@@ -366,18 +490,38 @@ class RemoteMatchmaker {
     if (this.state === 'in_game' && this.roomId) {
       this._publishRoom({ type: 'LEAVE' }, 0);
     }
-    this.disconnect();
+    if (this.state === 'hosting') {
+      this.cancelHostedRoom();
+      return;
+    }
+    this._leaveRoomInternal();
+  }
+
+  _leaveRoomInternal() {
+    clearInterval(this.pingInterval);
+    clearInterval(this.watchdogInterval);
+    this.pingInterval = null;
+    this.watchdogInterval = null;
+
+    if (this.roomId && this.client && this.client.connected) {
+      this.client.unsubscribe(this._topicRoom(this.roomId));
+    }
+    this.roomId = null;
+    this.myPlayer = null;
+    this.state = this.client && this.client.connected ? 'lobby' : 'idle';
   }
 
   _teardownClient() {
-    clearInterval(this.seekInterval);
+    clearInterval(this.hostAnnounceInterval);
+    clearInterval(this.pruneInterval);
     clearInterval(this.pingInterval);
     clearInterval(this.watchdogInterval);
-    clearTimeout(this.offerTimeout);
-    this.seekInterval = null;
+    clearTimeout(this.joinTimeout);
+    this.hostAnnounceInterval = null;
+    this.pruneInterval = null;
     this.pingInterval = null;
     this.watchdogInterval = null;
-    this.offerTimeout = null;
+    this.joinTimeout = null;
     if (this.client) {
       try {
         this.client.end(true);
@@ -389,12 +533,18 @@ class RemoteMatchmaker {
   }
 
   disconnect() {
+    if (this.state === 'hosting') {
+      this._clearHostedRoomListing();
+    } else if (this.state === 'in_game' && this.roomId) {
+      this._publishRoom({ type: 'LEAVE' }, 0);
+    }
     this._teardownClient();
-    this.state = 'idle';
+    this.rooms.clear();
+    this.hostedRoom = null;
     this.roomId = null;
     this.myPlayer = null;
-    this.pendingOffer = null;
+    this.state = 'idle';
   }
 }
 
-window.RemoteMatchmaker = RemoteMatchmaker;
+window.RemoteLobby = RemoteLobby;

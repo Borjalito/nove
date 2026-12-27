@@ -27,7 +27,7 @@
             Partita Locale
           </button>
           <button id="tabRemote" class="mode-tab" type="button" role="tab" aria-selected="false">
-            Partita Remota (Coda)
+            Partita Remota (Stanze)
           </button>
         </div>
 
@@ -42,9 +42,15 @@
               <input type="number" id="inputDimY" min="2" max="10" value="4" inputmode="numeric" />
             </label>
           </div>
-          <p id="remoteHint" class="hint hidden">
-            Verrai accoppiato automaticamente con il prossimo giocatore in coda. La dimensione della griglia viene scelta da chi ospita la stanza.
-          </p>
+
+          <!-- Remote room name input -->
+          <div id="remoteRoomCreateBox" class="hidden">
+            <label class="field" for="inputRoomName">
+              <span>Nome stanza (opzionale)</span>
+              <input type="text" id="inputRoomName" maxlength="28" placeholder="Es. Stanza di Daniele" autocomplete="off" />
+            </label>
+          </div>
+
           <div class="rules-pill-row">
             <span class="pill">Target: <strong>9</strong></span>
             <span class="pill">Vittoria: <strong>9 punti</strong></span>
@@ -53,7 +59,18 @@
         </div>
 
         <div class="actions">
-          <button id="btnStart" class="btn btn-primary" type="button">Inizia partita</button>
+          <button id="btnStart" class="btn btn-primary" type="button">Inizia partita locale</button>
+        </div>
+
+        <!-- Remote active rooms lobby -->
+        <div id="remoteLobby" class="lobby-section hidden">
+          <div class="lobby-header">
+            <h3>Stanze attive</h3>
+            <span id="lobbyStatus" class="lobby-status">Connessione…</span>
+          </div>
+          <div id="roomList" class="room-list">
+            <p class="room-empty">Nessuna stanza attiva al momento. Creane una tu!</p>
+          </div>
         </div>
 
         <details class="rules-box">
@@ -69,13 +86,13 @@
         </details>
       </section>
 
-      <!-- PHASE: QUEUE -->
+      <!-- PHASE: WAITING ROOM (HOST) -->
       <section id="phaseQueue" class="phase hidden">
         <div class="queue-box">
           <div class="spinner" aria-hidden="true"></div>
-          <h2 id="queueTitle">Ricerca avversario…</h2>
-          <p id="queueStatus" class="muted">Connessione alla coda online in corso…</p>
-          <button id="btnCancelQueue" class="btn btn-secondary" type="button">Annulla</button>
+          <h2 id="queueTitle">Stanza aperta</h2>
+          <p id="queueStatus" class="muted">In attesa che un altro giocatore entri nella tua stanza…</p>
+          <button id="btnCancelQueue" class="btn btn-secondary" type="button">Chiudi stanza</button>
         </div>
       </section>
 
@@ -151,7 +168,7 @@
   <!-- Floating tile shown while dragging -->
   <div id="dragGhost" class="drag-ghost hidden" aria-hidden="true"></div>
 
-  <!-- MQTT.js for serverless remote matchmaking over public WSS brokers -->
+  <!-- MQTT.js for serverless remote rooms over public WSS brokers -->
   <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
   <script src="./network.js"></script>
   <script src="./game.js"></script>
