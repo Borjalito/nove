@@ -20,7 +20,9 @@ class RemoteLobby {
     this.brokerIndex = 0;
 
     this.rooms = new Map(); // roomId -> { roomId, name, hostId, dimX, dimY, ts }
-    this.hostedRoom = null; // { roomId, name, dimX, dimY, gridFactory }
+    this.hostedRoom = null; // { roomId, name, dimX, dimY, refreshConfig, gridFactory }
+    this.pendingStart = null; // Host waits for Guest READY on room topic before starting
+    this.readyTimeout = null;
     this.roomId = null;
     this.myPlayer = null; // 1 (host) or 2 (guest)
 
@@ -172,7 +174,7 @@ class RemoteLobby {
           hostId: info.hostId,
           dimX: info.dimX,
           dimY: info.dimY,
-          refreshConfig: info.refreshConfig || { mode: 'seconds', value: 30 },
+          refreshConfig: info.refreshConfig || { mode: 'seconds', value: 120 },
           seenAt: Date.now()
         });
         this._emitRooms();
@@ -329,21 +331,46 @@ class RemoteLobby {
           this.hostedRoom = null;
 
           const grid = room.gridFactory(room.dimX, room.dimY);
-          this.client.publish(
-            this._topicInbox(msg.sender),
-            JSON.stringify({
-              type: 'START',
-              sender: this.clientId,
-              roomId: room.roomId,
-              name: room.name,
-              dimX: room.dimX,
-              dimY: room.dimY,
-              refreshConfig: room.refreshConfig,
-              grid
-            }),
-            { qos: 1 }
-          );
-          this._startRoom(room.roomId, room.name, 1, room.dimX, room.dimY, room.refreshConfig, grid);
+          // Subscribe to room topic FIRST, then send START and wait for Guest READY
+          this.state = 'starting';
+          this.roomId = room.roomId;
+          this.myPlayer = 1;
+          this.lastPeerSeen = Date.now();
+          this.lastSeqReceived = -1;
+          this.seqSent = 0;
+          this.pendingStart = {
+            roomId: room.roomId,
+            roomName: room.name,
+            dimX: room.dimX,
+            dimY: room.dimY,
+            refreshConfig: room.refreshConfig,
+            grid
+          };
+
+          this.client.subscribe(this._topicRoom(room.roomId), { qos: 1 }, () => {
+            this.client.publish(
+              this._topicInbox(msg.sender),
+              JSON.stringify({
+                type: 'START',
+                sender: this.clientId,
+                roomId: room.roomId,
+                name: room.name,
+                dimX: room.dimX,
+                dimY: room.dimY,
+                refreshConfig: room.refreshConfig,
+                grid
+              }),
+              { qos: 1 }
+            );
+          });
+
+          // Fallback if READY is delayed or lost (start after 2.5s anyway)
+          clearTimeout(this.readyTimeout);
+          this.readyTimeout = setTimeout(() => {
+            if (this.state === 'starting' && this.pendingStart) {
+              this._finalizeHostStart();
+            }
+          }, 2500);
         } else {
           this.client.publish(
             this._topicInbox(msg.sender),
@@ -378,8 +405,16 @@ class RemoteLobby {
     }
 
     // Active room messages
-    if (this.state === 'in_game' && this.roomId && topic === this._topicRoom(this.roomId)) {
+    if ((this.state === 'in_game' || this.state === 'starting') && this.roomId && topic === this._topicRoom(this.roomId)) {
       this.lastPeerSeen = Date.now();
+
+      if (msg.type === 'READY' && this.state === 'starting' && this.pendingStart) {
+        clearTimeout(this.readyTimeout);
+        this._finalizeHostStart();
+        return;
+      }
+
+      if (this.state !== 'in_game') return;
 
       if (msg.type === 'PING') return;
 
@@ -390,7 +425,8 @@ class RemoteLobby {
           fromR: msg.fromR,
           fromC: msg.fromC,
           toR: msg.toR,
-          toC: msg.toC
+          toC: msg.toC,
+          player: msg.player
         });
       } else if (msg.type === 'REFRESH_GRID') {
         this._emit('onRemoteRefreshGrid', { grid: msg.grid });
@@ -413,6 +449,24 @@ class RemoteLobby {
     }
   }
 
+  _finalizeHostStart() {
+    const info = this.pendingStart;
+    this.pendingStart = null;
+    if (!info) return;
+    this.state = 'in_game';
+    this.lastPeerSeen = Date.now();
+    this._startHeartbeat();
+    this._emit('onMatched', {
+      roomId: info.roomId,
+      roomName: info.roomName,
+      myPlayer: 1,
+      dimX: info.dimX,
+      dimY: info.dimY,
+      refreshConfig: info.refreshConfig || { mode: 'seconds', value: 120 },
+      grid: info.grid
+    });
+  }
+
   _startRoom(roomId, roomName, myPlayer, dimX, dimY, refreshConfig, grid) {
     this.state = 'in_game';
     this.roomId = roomId;
@@ -422,6 +476,10 @@ class RemoteLobby {
     this.seqSent = 0;
 
     this.client.subscribe(this._topicRoom(roomId), { qos: 1 }, () => {
+      if (myPlayer === 2) {
+        // Tell Host we are subscribed and ready to receive Move 1
+        this._publishRoom({ type: 'READY' }, 1);
+      }
       this._startHeartbeat();
       this._emit('onMatched', {
         roomId,
@@ -429,7 +487,7 @@ class RemoteLobby {
         myPlayer,
         dimX,
         dimY,
-        refreshConfig: refreshConfig || { mode: 'seconds', value: 30 },
+        refreshConfig: refreshConfig || { mode: 'seconds', value: 120 },
         grid
       });
     });
@@ -462,7 +520,7 @@ class RemoteLobby {
     );
   }
 
-  sendMove(fromR, fromC, toR, toC) {
+  sendMove(fromR, fromC, toR, toC, player) {
     this.seqSent += 1;
     this._publishRoom({
       type: 'MOVE',
@@ -470,6 +528,7 @@ class RemoteLobby {
       fromC,
       toR,
       toC,
+      player,
       seq: this.seqSent
     });
   }
@@ -509,6 +568,9 @@ class RemoteLobby {
   }
 
   _leaveRoomInternal() {
+    clearTimeout(this.readyTimeout);
+    this.readyTimeout = null;
+    this.pendingStart = null;
     clearInterval(this.pingInterval);
     clearInterval(this.watchdogInterval);
     this.pingInterval = null;

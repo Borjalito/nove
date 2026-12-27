@@ -57,8 +57,8 @@
               </select>
             </label>
             <label id="refreshValueField" class="field" for="inputRefreshValue">
-              <span id="refreshValueLabel">Secondi (5–300)</span>
-              <input type="number" id="inputRefreshValue" min="5" max="300" value="30" inputmode="numeric" />
+              <span id="refreshValueLabel">Secondi (10–600)</span>
+              <input type="number" id="inputRefreshValue" min="10" max="600" value="120" inputmode="numeric" />
             </label>
           </div>
 
@@ -73,7 +73,8 @@
           <div class="rules-pill-row">
             <span class="pill">Target: <strong>9</strong></span>
             <span class="pill">Vittoria: <strong>9 punti</strong></span>
-            <span class="pill">Stallo: <strong>24 mosse senza 9</strong></span>
+            <span class="pill">Reset: <strong>2 min (default)</strong></span>
+            <span class="pill">Stallo: <strong>24 mosse</strong></span>
           </div>
         </div>
 
@@ -129,12 +130,6 @@
             <div class="score-bar"><div id="barP1" class="score-bar-fill p1"></div></div>
           </div>
 
-          <div class="turn-center">
-            <div id="turnIndicator" class="turn-pill">Turno: G1</div>
-            <div id="refreshIndicator" class="refresh-counter hidden">Refresh: 30s</div>
-            <div id="stallIndicator" class="stall-counter">Stallo: 0/24</div>
-          </div>
-
           <div id="scoreCard2" class="score-card p2">
             <div class="score-top">
               <div class="score-label">
@@ -145,6 +140,26 @@
             </div>
             <div class="score-bar"><div id="barP2" class="score-bar-fill p2"></div></div>
           </div>
+        </div>
+
+        <!-- Explicit Turn Banner -->
+        <div id="turnBanner" class="turn-banner p1" aria-live="polite">
+          <span class="turn-banner-dot"></span>
+          <span id="turnIndicator" class="turn-banner-text">Tocca a Giocatore 1</span>
+        </div>
+
+        <!-- Explicit Reset & Stall Status Bar -->
+        <div class="status-strip">
+          <div id="refreshPanel" class="refresh-panel">
+            <div class="refresh-panel-top">
+              <span class="refresh-title">Reset griglia</span>
+              <strong id="refreshIndicator" class="refresh-value">tra 02:00</strong>
+            </div>
+            <div class="refresh-bar">
+              <div id="refreshBarFill" class="refresh-bar-fill"></div>
+            </div>
+          </div>
+          <div id="stallIndicator" class="stall-badge">Stallo: 0/24</div>
         </div>
 
         <div id="boardWrapper" class="board-wrapper">

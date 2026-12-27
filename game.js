@@ -6,7 +6,7 @@
   const MIN_DIM = 2;
   const MAX_DIM = 10;
   const STALEMATE_MOVE_LIMIT = 24;
-  const DEFAULT_REFRESH_SECONDS = 30;
+  const DEFAULT_REFRESH_SECONDS = 120;
   const DEFAULT_REFRESH_MOVES = 20;
   const ANIM_MS = 240;
 
@@ -22,6 +22,7 @@
     activeRefresh: { mode: 'seconds', value: DEFAULT_REFRESH_SECONDS },
     refreshRemaining: DEFAULT_REFRESH_SECONDS,
     pendingRefresh: false,
+    pendingRemoteMoves: [],
     grid: [],
     currentPlayer: 1,
     myPlayer: null, // 1 or 2 in remote mode, null in local
@@ -70,8 +71,11 @@
     points2: document.getElementById('points2'),
     barP1: document.getElementById('barP1'),
     barP2: document.getElementById('barP2'),
+    turnBanner: document.getElementById('turnBanner'),
     turnIndicator: document.getElementById('turnIndicator'),
+    refreshPanel: document.getElementById('refreshPanel'),
     refreshIndicator: document.getElementById('refreshIndicator'),
+    refreshBarFill: document.getElementById('refreshBarFill'),
     stallIndicator: document.getElementById('stallIndicator'),
     boardWrapper: document.getElementById('boardWrapper'),
     dragOverlay: document.getElementById('dragOverlay'),
@@ -129,8 +133,13 @@
       if (state.phase !== 'game' || !Array.isArray(grid)) return;
       applyRefreshedGrid(grid);
     },
-    onRemoteMove({ fromR, fromC, toR, toC }) {
+    onRemoteMove({ fromR, fromC, toR, toC, player }) {
       if (state.phase !== 'game') return;
+      if (state.isAnimating) {
+        state.pendingRemoteMoves.push({ fromR, fromC, toR, toC, player });
+        return;
+      }
+      if (typeof player === 'number' && player !== state.currentPlayer) return;
       executeMove(fromR, fromC, toR, toC);
     },
     onRemoteStop() {
@@ -186,14 +195,21 @@
     if (cfg.mode === 'moves') {
       return { mode: 'moves', value: clampInt(cfg.value, 2, 200, DEFAULT_REFRESH_MOVES) };
     }
-    return { mode: 'seconds', value: clampInt(cfg.value, 5, 300, DEFAULT_REFRESH_SECONDS) };
+    return { mode: 'seconds', value: clampInt(cfg.value, 10, 600, DEFAULT_REFRESH_SECONDS) };
+  }
+
+  function formatSecondsMMSS(totalSec) {
+    const s = Math.max(0, Math.floor(totalSec));
+    const mm = Math.floor(s / 60);
+    const ss = s % 60;
+    return `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
   }
 
   function formatRefreshSummary(cfg) {
     const c = normalizeRefreshConfig(cfg);
-    if (c.mode === 'none') return 'Nessun refresh';
-    if (c.mode === 'moves') return `Refresh: ${c.value} mosse`;
-    return `Refresh: ${c.value}s`;
+    if (c.mode === 'none') return 'Nessun reset';
+    if (c.mode === 'moves') return `Reset: ${c.value} mosse`;
+    return `Reset: ${formatSecondsMMSS(c.value)}`;
   }
 
   function generateGrid(rows, cols) {
@@ -320,7 +336,7 @@
 
     state.refreshMode = el.selectRefreshMode.value;
     if (state.refreshMode === 'seconds') {
-      state.refreshSeconds = clampInt(el.inputRefreshValue.value, 5, 300, DEFAULT_REFRESH_SECONDS);
+      state.refreshSeconds = clampInt(el.inputRefreshValue.value, 10, 600, DEFAULT_REFRESH_SECONDS);
       el.inputRefreshValue.value = String(state.refreshSeconds);
       state.activeRefresh = { mode: 'seconds', value: state.refreshSeconds };
     } else if (state.refreshMode === 'moves') {
@@ -348,9 +364,9 @@
     } else {
       el.refreshValueField.classList.remove('hidden');
       el.refreshConfigBox.classList.remove('no-value');
-      el.refreshValueLabel.textContent = 'Secondi (5–300)';
-      el.inputRefreshValue.min = '5';
-      el.inputRefreshValue.max = '300';
+      el.refreshValueLabel.textContent = 'Secondi (10–600)';
+      el.inputRefreshValue.min = '10';
+      el.inputRefreshValue.max = '600';
       el.inputRefreshValue.value = String(state.refreshSeconds);
     }
   }
@@ -423,16 +439,21 @@
   function updateRefreshIndicator() {
     const cfg = state.activeRefresh;
     if (!cfg || cfg.mode === 'none') {
-      el.refreshIndicator.classList.add('hidden');
+      el.refreshPanel.classList.add('hidden');
       return;
     }
-    el.refreshIndicator.classList.remove('hidden');
+    el.refreshPanel.classList.remove('hidden');
+    const ratio = cfg.value > 0 ? Math.max(0, Math.min(100, (state.refreshRemaining / cfg.value) * 100)) : 0;
+    if (el.refreshBarFill) {
+      el.refreshBarFill.style.width = `${ratio}%`;
+    }
     if (cfg.mode === 'seconds') {
-      el.refreshIndicator.textContent = `Refresh: ${Math.max(0, state.refreshRemaining)}s`;
-      el.refreshIndicator.classList.toggle('soon', state.refreshRemaining <= 5);
+      el.refreshIndicator.textContent = `tra ${formatSecondsMMSS(state.refreshRemaining)}`;
+      el.refreshPanel.classList.toggle('soon', state.refreshRemaining <= 15);
     } else {
-      el.refreshIndicator.textContent = `Refresh: ${Math.max(0, state.refreshRemaining)} mosse`;
-      el.refreshIndicator.classList.toggle('soon', state.refreshRemaining <= 3);
+      const rem = Math.max(0, state.refreshRemaining);
+      el.refreshIndicator.textContent = rem === 1 ? 'tra 1 mossa' : `tra ${rem} mosse`;
+      el.refreshPanel.classList.toggle('soon', rem <= 3);
     }
   }
 
@@ -473,6 +494,7 @@
     state.currentPlayer = 1;
     state.movesWithoutScore = 0;
     state.isAnimating = false;
+    state.pendingRemoteMoves = [];
     state.rematchRequestedByMe = false;
     state.rematchRequestedByPeer = false;
     cancelDrag();
@@ -505,6 +527,7 @@
     state.myPlayer = null;
     state.movesWithoutScore = 0;
     state.isAnimating = false;
+    state.pendingRemoteMoves = [];
     state.rematchRequestedByMe = false;
     state.rematchRequestedByPeer = false;
     showToast('');
@@ -559,17 +582,32 @@
     el.scoreCard2.classList.toggle('active', state.currentPlayer === 2);
 
     const pClass = `p${state.currentPlayer}`;
-    el.turnIndicator.className = `turn-pill ${pClass}`;
+    const myTurn = isMyTurn();
+
     if (state.mode === 'remote') {
-      el.turnIndicator.textContent = isMyTurn() ? 'Tocca a te!' : 'Turno avversario…';
+      if (myTurn) {
+        el.turnBanner.className = `turn-banner ${pClass}`;
+        el.turnIndicator.textContent = `TOCCA A TE (Giocatore ${state.currentPlayer}) · Trascina un blocco`;
+      } else {
+        el.turnBanner.className = 'turn-banner waiting';
+        el.turnIndicator.textContent = `Turno dell'avversario (Giocatore ${state.currentPlayer}) · Attendi…`;
+      }
     } else {
-      el.turnIndicator.textContent = `Turno: Giocatore ${state.currentPlayer}`;
+      el.turnBanner.className = `turn-banner ${pClass}`;
+      el.turnIndicator.textContent = `TOCCA A GIOCATORE ${state.currentPlayer}`;
+    }
+
+    el.boardWrapper.classList.remove('turn-p1', 'turn-p2', 'board-waiting');
+    if (state.mode === 'remote' && !myTurn) {
+      el.boardWrapper.classList.add('board-waiting');
+    } else {
+      el.boardWrapper.classList.add(`turn-${pClass}`);
     }
 
     el.stallIndicator.textContent = `Stallo: ${state.movesWithoutScore}/${STALEMATE_MOVE_LIMIT}`;
     el.stallIndicator.classList.toggle('warn', state.movesWithoutScore >= STALEMATE_MOVE_LIMIT - 6);
 
-    const locked = !isMyTurn();
+    const locked = !myTurn;
     el.gridContainer.querySelectorAll('.cell').forEach((c) => {
       c.classList.toggle('locked', locked);
     });
@@ -716,6 +754,7 @@
     cancelDrag();
 
     if (hoverR === null || hoverC === null) return;
+    if (state.phase !== 'game' || state.isAnimating || !isMyTurn()) return;
 
     const adj = areAdjacent(fromR, fromC, hoverR, hoverC);
     const bothZero = state.grid[fromR][fromC] === 0 && state.grid[hoverR][hoverC] === 0;
@@ -729,8 +768,9 @@
       return;
     }
 
+    const actingPlayer = state.currentPlayer;
     if (state.mode === 'remote') {
-      lobby.sendMove(fromR, fromC, hoverR, hoverC);
+      lobby.sendMove(fromR, fromC, hoverR, hoverC, actingPlayer);
     }
     executeMove(fromR, fromC, hoverR, hoverC);
   }
@@ -857,6 +897,14 @@
         triggerAutoRefresh();
       }
     }
+
+    // Drain any remote move that arrived while animation was running
+    if (state.pendingRemoteMoves.length > 0 && state.phase === 'game') {
+      const next = state.pendingRemoteMoves.shift();
+      if (next && (typeof next.player !== 'number' || next.player === state.currentPlayer)) {
+        executeMove(next.fromR, next.fromC, next.toR, next.toC);
+      }
+    }
   }
 
   // --- End & Outcome ---
@@ -943,7 +991,7 @@
   el.selectRefreshMode.addEventListener('change', syncRefreshConfigUI);
   el.inputRefreshValue.addEventListener('change', () => {
     if (state.refreshMode === 'seconds') {
-      state.refreshSeconds = clampInt(el.inputRefreshValue.value, 5, 300, DEFAULT_REFRESH_SECONDS);
+      state.refreshSeconds = clampInt(el.inputRefreshValue.value, 10, 600, DEFAULT_REFRESH_SECONDS);
       el.inputRefreshValue.value = String(state.refreshSeconds);
     } else if (state.refreshMode === 'moves') {
       state.refreshMoves = clampInt(el.inputRefreshValue.value, 2, 200, DEFAULT_REFRESH_MOVES);
